@@ -1,23 +1,25 @@
 FROM python:3.12-slim-bookworm
 
-# Install dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
+# Node.js is needed for the Prettier formatting tool; uv runs remote data-generation scripts.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nodejs npm git ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir uv
 
-# Download and install uv
-ADD https://astral.sh/uv/install.sh /uv-installer.sh
-RUN sh /uv-installer.sh && rm /uv-installer.sh
-
-# Install FastAPI and Uvicorn
-RUN pip install fastapi uvicorn
-
-# Ensure the installed binary is on the `PATH`
-ENV PATH="/root/.local/bin:$PATH"
-
-# Set up the application directory
 WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application files
-COPY app.py /app
+COPY app.py .
+COPY task_agent/ task_agent/
+COPY static/ static/
 
-# Explicitly set the correct binary path and use `sh -c`
-CMD ["/root/.local/bin/uv", "run", "app.py"]
+# Run as a non-root user; the agent may only touch /data.
+RUN useradd --create-home agent && mkdir -p /data && chown agent:agent /data
+USER agent
+ENV DATA_DIR=/data PYTHONUNBUFFERED=1 PATH="/home/agent/.local/bin:${PATH}"
+VOLUME ["/data"]
+
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]

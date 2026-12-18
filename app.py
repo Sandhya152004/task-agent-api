@@ -1,181 +1,129 @@
 # /// script
-# requires-python = ">=3.12"
+# requires-python = ">=3.11"
 # dependencies = [
-#     "fastapi",
-#     "uvicorn",
-#     "requests",
+#     "fastapi>=0.110",
+#     "uvicorn[standard]",
+#     "httpx",
+#     "numpy",
+#     "python-dateutil",
+#     "python-dotenv",
+#     "markdown",
+#     "pillow",
+#     "duckdb",
+#     "beautifulsoup4",
 # ]
 # ///
+"""Task Agent API: FastAPI service that runs plain-English tasks through an LLM agent.
 
-from fastapi import FastAPI, HTTPException
+Endpoints
+    POST /run?task=...   run a task (task may also be sent as JSON: {"task": "..."})
+    GET  /read?path=...  return a file's contents as plain text (only inside DATA_DIR)
+    GET  /health         service and LLM configuration status
+    GET  /tools          the tools the agent can use
+    GET  /               demo web page
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-import os
-import subprocess
-import json
-import glob
-import sqlite3
-from datetime import datetime
-import requests
+from fastapi.responses import FileResponse, PlainTextResponse
 
-app = FastAPI()
+from task_agent import __version__
+from task_agent.agent import Agent, TaskRejected
+from task_agent.config import get_settings
+from task_agent.llm import LLMError
+from task_agent.sandbox import SandboxError, safe_path
+from task_agent.tools import REGISTRY
 
-# CORS Middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=['*'],
-    allow_credentials=True,
-    allow_methods=['GET', 'POST'],
-    allow_headers=['*']
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("task_agent")
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+app = FastAPI(
+    title="Task Agent API",
+    version=__version__,
+    description="An LLM-based automation agent that turns plain-English tasks into secure file and data workflows.",
 )
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["*"])
 
-class TaskRequest(BaseModel):
-    task: str
 
-@app.get("/")
-def home():
-    return {"message": "Hello, this is for checking only!"}
+async def _task_from_request(request: Request, task: str | None) -> str:
+    """Accept the task as ?task=..., a JSON body {"task": ...}, or a raw text body."""
+    if task:
+        return task
+    body = await request.body()
+    if body:
+        try:
+            data = await request.json()
+            if isinstance(data, dict) and data.get("task"):
+                return str(data["task"])
+        except ValueError:
+            return body.decode("utf-8", errors="replace")
+    raise HTTPException(status_code=400, detail="Provide a task as ?task=... or JSON {\"task\": \"...\"}")
+
 
 @app.post("/run")
-async def run_task(request: TaskRequest):
-    task_description = request.task
-    
+async def run_task(request: Request, task: str | None = Query(None, description="Plain-English task description")):
+    task_text = (await _task_from_request(request, task)).strip()
+    if not task_text:
+        raise HTTPException(status_code=400, detail="Task is empty")
+    log.info("task received: %s", task_text[:200])
     try:
-        # A1: Install uv and run the data generation script
-        if "install uv" in task_description:
-            subprocess.run(['pip', 'install', 'uv'], check=True)
-            user_email = os.getenv('USER_EMAIL')
-            subprocess.run(['python', 'https://raw.githubusercontent.com/sanand0/tools-in-data-science-public/tds-2025-01/project-1/datagen.py', user_email], check=True)
-            return {"message": "Data generated successfully."}
-        
-        # A2: Format the contents of /data/format.md using Prettier
-        elif "format" in task_description:
-            subprocess.run(['npx', 'prettier', '--write', '/data/format.md'], check=True)
-            return {"message": "File formatted successfully."}
-        
-        # A3: Count the number of Wednesdays in /data/dates.txt
-        elif "count Wednesdays" in task_description:
-            with open('/data/dates.txt', 'r') as f:
-                dates = f.readlines()
-            wednesdays = sum(1 for date in dates if datetime.strptime(date.strip(), '%Y-%m-%d').weekday() == 2)
-            with open('/data/dates-wednesdays.txt', 'w') as f:
-                f.write(str(wednesdays))
-            return {"message": "Counted Wednesdays successfully."}
-        
-        # A4: Sort contacts in /data/contacts.json
-        elif "sort contacts" in task_description:
-            with open('/data/contacts.json', 'r') as f:
-                contacts = json.load(f)
-            sorted_contacts = sorted(contacts, key=lambda x: (x['last_name'], x['first_name']))
-            with open('/data/contacts-sorted.json', 'w') as f:
-                json.dump(sorted_contacts, f)
-            return {"message": "Contacts sorted successfully."}
-        
-        # A5: Write the first line of the 10 most recent .log files
-        elif "recent logs" in task_description:
-            log_files = sorted(glob.glob('/data/logs/*.log'), key=os.path.getmtime, reverse=True)[:10]
-            with open('/data/logs-recent.txt', 'w') as f:
-                for log_file in log_files:
-                    with open(log_file, 'r') as lf:
-                        first_line = lf.readline()
-                        f.write(first_line)
-            return {"message": "Recent logs written successfully."}
-        
-        # A6: Create an index of H1 titles from Markdown files
-        elif "index markdown" in task_description:
-            index = {}
-            for md_file in glob.glob('/data/docs/*.md'):
-                with open(md_file, 'r') as f:
-                    for line in f:
-                        if line.startswith('# '):
-                            index[os.path.basename(md_file)] = line[2:].strip()
-                            break
-            with open('/data/docs/index.json', 'w') as f:
-                json.dump(index, f)
-            return {"message": "Index created successfully."}
-        
-        # A7: Extract sender's email from /data/email.txt using LLM
-        elif "extract email" in task_description:
-            with open('/data/email.txt', 'r') as f:
-                email_content = f.read()
-            sender_email = call_llm_to_extract_email(email_content)
-            with open('/data/email-sender.txt', 'w') as f:
-                f.write(sender_email)
-            return {"message": "Email extracted successfully."}
-        
-        # A8: Extract credit card number from image
-        elif "extract credit card" in task_description:
-            card_number = call_llm_to_extract_card_number('/data/credit-card.png')
-            with open('/data/credit-card.txt', 'w') as f:
-                f.write(card_number.replace(" ", ""))
-            return {"message": "Credit card number extracted successfully."}
-        
-        # A9: Find the most similar pair of comments
-        elif "similar comments" in task_description:
-            with open('/data/comments.txt', 'r') as f:
-                comments = f.readlines()
-            similar_comments = find_most_similar_comments(comments)
-            with open('/data/comments-similar.txt', 'w') as f:
-                f.write('\n'.join(similar_comments))
-            return {"message": "Similar comments found successfully."}
-        
-        # A10: Calculate total sales for "Gold" ticket type
-        elif "total sales gold" in task_description:
-            conn = sqlite3.connect('/data/ticket-sales.db')
-            cursor = conn.cursor()
-            cursor.execute("SELECT SUM(units * price) FROM tickets WHERE type='Gold'")
-            total_sales = cursor.fetchone()[0]
-            with open('/data/ticket-sales-gold.txt', 'w') as f:
-                f.write(str(total_sales))
-            conn.close()
-            return {"message": "Total sales calculated successfully."}
-        
-        else:
-            raise HTTPException(status_code=400, detail="Task not recognized.")
+        result = await run_in_threadpool(Agent().run, task_text)
+    except TaskRejected as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except LLMError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:  # pragma: no cover - unexpected failure
+        log.exception("agent crashed")
+        raise HTTPException(status_code=500, detail=f"Agent error: {exc}") from exc
+    return {"status": "success", **result.to_dict()}
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/read")
-async def read_file(path: str):
-    if os.path.exists(path):
-        with open(path, 'r') as f:
-            content = f.read()
-        return {"content": content}
-    else:
-        raise HTTPException(status_code=404, detail="File not found.")
+@app.get("/read", response_class=PlainTextResponse)
+async def read_file(path: str = Query(..., description="File path inside the data directory")):
+    try:
+        target = safe_path(path)
+    except SandboxError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    data = target.read_bytes()
+    try:
+        return PlainTextResponse(data.decode("utf-8"))
+    except UnicodeDecodeError:  # binary file such as an image
+        return FileResponse(target)
 
-def call_llm_to_extract_email(email_content):
-    # Function to call the AI Proxy to extract email
-    url = "https://api.aiproxy.com/run"
-    headers = {
-        "Authorization": f"Bearer {os.environ['AIPROXY_TOKEN']}",
-        "Content-Type": "application/json"
+
+@app.get("/health")
+async def health():
+    settings = get_settings()
+    return {
+        "status": "ok",
+        "version": __version__,
+        "llm_configured": settings.llm_configured,
+        "model": settings.llm_model,
+        "data_dir": str(settings.data_dir),
     }
-    payload = {
-        "task": f"Extract the sender's email from the following content: {email_content}"
-    }
-    response = requests.post(url, json=payload, headers=headers)
-    return response.json().get("email", "Email not found.")
 
-def call_llm_to_extract_card_number(image_path):
-    # Function to call the AI Proxy to extract card number from image
-    url = "https://api.aiproxy.com/run"
-    headers = {
-        "Authorization": f"Bearer {os.environ['AIPROXY_TOKEN']}",
-        "Content-Type": "application/json"
-    }
-    payload = {
-        "task": f"Extract the credit card number from the image at {image_path}"
-    }
-    response = requests.post(url, json=payload, headers=headers)
-    return response.json().get("card_number", "Card number not found.")
 
-def find_most_similar_comments(comments):
-    # Function to find the most similar comments (pseudo-code)
-    # Implement your logic here
-    return comments[:2]  # Placeholder for the most similar comments
+@app.get("/tools")
+async def list_tools():
+    return [{"name": t.name, "description": t.description} for t in REGISTRY.values()]
+
+
+@app.get("/", include_in_schema=False)
+async def home():
+    return FileResponse(STATIC_DIR / "index.html")
+
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host='0.0.0.0', port=8000)
+
+    uvicorn.run(app, host="0.0.0.0", port=8000)

@@ -50,12 +50,15 @@ curl -X POST "http://localhost:8000/run" \
   - Every path goes through a sandbox that keeps all reads and writes inside `DATA_DIR`. Path
     traversal (`../`) and symlink escapes are blocked.
   - There is no delete tool, and databases are opened **read-only**.
+  - SQL cannot reach the file system either: DuckDB runs with external access disabled and its
+    configuration locked, and SQLite `ATTACH` is denied, so a query cannot read or write files
+    outside the data folder.
   - `/read` refuses files outside the data folder (`403`).
   - Remote scripts can only run from an allow-list of hosts.
   - The Docker container runs as a non-root user.
 - **Works with any OpenAI-compatible provider:** OpenAI, the IIT Madras AI Proxy, Gemini's OpenAI
   endpoint, Groq, or a local server. Only environment variables need to change.
-- **Demo web UI** at `/`, interactive API docs at `/docs`, 34 automated tests, GitHub Actions CI.
+- **Demo web UI** at `/`, interactive API docs at `/docs`, 41 automated tests, GitHub Actions CI.
 
 ## Architecture
 

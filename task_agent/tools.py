@@ -91,6 +91,17 @@ def _write_text(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def _lock_down_duckdb(con) -> None:
+    """Stop SQL from reaching the file system: no read_csv('/elsewhere'), no COPY ... TO, no extensions."""
+    con.execute("SET enable_external_access = false")
+    con.execute("SET lock_configuration = true")
+
+
+def _sqlite_authorizer(action, *_):
+    """Deny ATTACH/DETACH so a query cannot open or create database files outside the sandbox."""
+    return sqlite3.SQLITE_DENY if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH) else sqlite3.SQLITE_OK
+
+
 def _image_data_url(path: Path) -> str:
     mime = mimetypes.guess_type(path.name)[0] or "image/png"
     return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode()}"
@@ -263,8 +274,10 @@ def query_database(db_path: str, query: str, ctx: ToolContext, output_path: str 
         import duckdb  # optional dependency
 
         conn = duckdb.connect(str(db), read_only=True)
+        _lock_down_duckdb(conn)
     else:
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)  # read-only: data can never be modified
+        conn.set_authorizer(_sqlite_authorizer)
     try:
         rows = conn.execute(query).fetchall()
     except Exception as exc:
@@ -431,6 +444,7 @@ def query_file_with_duckdb(source: str, query: str, output_path: str, ctx: ToolC
         con = duckdb.connect()
         reader = "read_parquet" if suffix == ".parquet" else "read_csv_auto"
         con.execute(f"CREATE TABLE data AS SELECT * FROM {reader}('{tmp.name}')")
+        _lock_down_duckdb(con)  # the user's query may only see the in-memory `data` table
         try:
             rows = con.execute(query).fetchall()
         except Exception as exc:

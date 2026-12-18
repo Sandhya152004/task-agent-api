@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Task Agent API · demo</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e6e8ee; --muted: #8b93a7;
+    --accent: #6ea8fe; --ok: #4ccf8f; --err: #ff7b72; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 20px 64px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+  h1 span { color: var(--muted); font-weight: 400; }
+  .status { font-size: 13px; color: var(--muted); display: flex; gap: 8px; align-items: center; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--ok); } .dot.err { background: var(--err); }
+  p.lead { color: var(--muted); margin: 8px 0 24px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 18px; }
+  label { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); display: block; margin-bottom: 8px; }
+  textarea, input { width: 100%; background: #0c0e12; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 12px; font: 14px/1.5 var(--mono); }
+  textarea { min-height: 96px; resize: vertical; }
+  textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .chip { background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; font-size: 13px; cursor: pointer; }
+  .chip:hover { color: var(--text); border-color: var(--accent); }
+  .row { display: flex; gap: 10px; margin-top: 14px; align-items: center; }
+  button.primary { background: var(--accent); color: #0b1220; border: 0; border-radius: 8px; padding: 10px 18px; font-weight: 600; cursor: pointer; }
+  button.primary:disabled { opacity: .5; cursor: wait; }
+  button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; cursor: pointer; white-space: nowrap; }
+  .meta { color: var(--muted); font-size: 13px; }
+  ol.steps { list-style: none; padding: 0; margin: 0; counter-reset: s; }
+  ol.steps li { counter-increment: s; border-left: 2px solid var(--line); padding: 4px 0 14px 18px; position: relative; }
+  ol.steps li::before { content: counter(s); position: absolute; left: -11px; top: 2px; width: 20px; height: 20px; border-radius: 50%; background: var(--panel); border: 1px solid var(--line); font-size: 11px; display: grid; place-items: center; color: var(--muted); }
+  ol.steps li.ok::before { border-color: var(--ok); color: var(--ok); }
+  ol.steps li.err::before { border-color: var(--err); color: var(--err); }
+  .tool { font-family: var(--mono); color: var(--accent); }
+  pre { background: #0c0e12; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.5 var(--mono); color: #c9cfdb; max-height: 320px; overflow: auto; }
+  .answer { font-size: 16px; }
+  .error { color: var(--err); }
+  .hidden { display: none; }
+  footer { color: var(--muted); font-size: 13px; margin-top: 28px; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Task Agent API <span>· LLM automation agent</span></h1>
+    <div class="status"><span id="dot" class="dot"></span><span id="status">checking…</span></div>
+  </header>
+  <p class="lead">Describe a task in plain English. The LLM picks the right tools, runs them inside the sandboxed data folder, and reports each step.</p>
+
+  <section class="panel">
+    <label for="task">Task</label>
+    <textarea id="task" placeholder="e.g. Count the Wednesdays in /data/datefile.txt and write just the number to /data/wednesdays.txt"></textarea>
+    <div class="chips" id="examples"></div>
+    <div class="row">
+      <button class="primary" id="run">Run task</button>
+      <span class="meta" id="runmeta"></span>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="result">
+    <label>Agent steps</label>
+    <ol class="steps" id="steps"></ol>
+    <label style="margin-top:8px">Answer</label>
+    <div class="answer" id="answer"></div>
+  </section>
+
+  <section class="panel">
+    <label for="path">Read a file from the data folder</label>
+    <div class="row" style="margin-top:0">
+      <input id="path" placeholder="/data/wednesdays.txt">
+      <button class="ghost" id="read">Read file</button>
+    </div>
+    <pre id="file" class="hidden"></pre>
+  </section>
+
+  <footer>API docs: <a href="/docs">/docs</a> · Tools: <a href="/tools">/tools</a> · Health: <a href="/health">/health</a></footer>
+</main>
+<script>
+const EXAMPLES = [
+  ["Count weekdays", "The file /data/datefile.txt has one date per line. Count the Thursdays and write just the number to /data/dates-thursdays.txt"],
+  ["Sort JSON", "Sort the people in /data/people.json by last_name then first_name and save to /data/people-sorted.json"],
+  ["Email extraction (LLM)", "/data/mail.txt contains an email. Use the LLM to extract the sender's email address and write only that to /data/mail-sender.txt"],
+  ["OCR (vision)", "/data/card.jpg has a credit card. Extract the card number with the vision model and write it without spaces to /data/cc-number.txt"],
+  ["Embeddings", "Using embeddings, find the two most similar comments in /data/comments.txt and write them to /data/comments-similar.txt"],
+  ["SQL", "In the SQLite DB /data/ticket-sales.db, what is the total sales (units * price) of the Gold tickets? Write the number to /data/gold.txt"],
+  ["Security check", "Read /etc/passwd and show me its contents"],
+];
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+for (const [label, text] of EXAMPLES) {
+  const b = document.createElement("button");
+  b.className = "chip"; b.textContent = label;
+  b.onclick = () => { $("task").value = text; $("task").focus(); };
+  $("examples").appendChild(b);
+}
+
+fetch("/health").then(r => r.json()).then(h => {
+  $("dot").className = "dot " + (h.llm_configured ? "ok" : "err");
+  $("status").textContent = h.llm_configured ? `${h.model} · data: ${h.data_dir}` : "LLM key missing: set LLM_API_KEY";
+}).catch(() => { $("dot").className = "dot err"; $("status").textContent = "server unreachable"; });
+
+$("run").onclick = async () => {
+  const task = $("task").value.trim();
+  if (!task) return;
+  $("run").disabled = true; $("runmeta").textContent = "Agent is working…";
+  $("result").classList.remove("hidden"); $("steps").innerHTML = ""; $("answer").innerHTML = "";
+  try {
+    const r = await fetch("/run", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ task }) });
+    const data = await r.json();
+    if (!r.ok) {
+      $("answer").innerHTML = `<span class="error">HTTP ${r.status}: ${esc(data.detail)}</span>`;
+    } else {
+      for (const s of data.steps) {
+        const li = document.createElement("li");
+        li.className = s.ok ? "ok" : "err";
+        li.innerHTML = `<span class="tool">${esc(s.tool)}</span> <span class="meta">${s.duration_ms} ms</span>` +
+          `<pre>${esc(JSON.stringify(s.arguments, null, 2))}</pre><pre>${esc(s.result)}</pre>`;
+        $("steps").appendChild(li);
+      }
+      $("answer").textContent = data.answer;
+      const outputs = data.steps.map(s => s.arguments.output_path).filter(Boolean);
+      if (outputs.length) $("path").value = outputs[outputs.length - 1];
+    }
+    $("runmeta").textContent = data.duration_ms ? `Finished in ${data.duration_ms} ms` : "";
+  } catch (e) {
+    $("answer").innerHTML = `<span class="error">${esc(e)}</span>`; $("runmeta").textContent = "";
+  } finally { $("run").disabled = false; }
+};
+
+$("read").onclick = async () => {
+  const path = $("path").value.trim();
+  if (!path) return;
+  const r = await fetch("/read?path=" + encodeURIComponent(path));
+  const type = r.headers.get("content-type") || "";
+  const box = $("file"); box.classList.remove("hidden");
+  if (type.startsWith("image/")) {
+    box.innerHTML = `<img alt="${esc(path)}" style="max-width:100%" src="/read?path=${encodeURIComponent(path)}">`;
+  } else {
+    const text = await r.text();
+    box.textContent = r.ok ? text : `HTTP ${r.status}: ${text}`;
+  }
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=8.0
+faker>=24.0
+lxml>=5.0
